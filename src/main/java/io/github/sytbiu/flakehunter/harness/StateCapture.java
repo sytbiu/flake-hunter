@@ -15,7 +15,9 @@ import java.nio.file.Paths;
 import java.security.CodeSource;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
@@ -139,10 +141,11 @@ final class StateCapture {
 			return;
 		}
 		TreeMap<String, String> values = new TreeMap<>();
+		Map<String, Boolean> locations = new HashMap<>();
 		for (Class<?> type : instrumentation.getAllLoadedClasses()) {
 			if (type.isArray() || type.isPrimitive() || type.isSynthetic() || type.getName().contains("$$Lambda")
 					|| type.getName().startsWith("io.github.sytbiu.flakehunter.harness.")
-					|| !inProject(type, projectRoots) || !initialized.isInitialized(type)) {
+					|| !inProject(type, projectRoots, locations) || !initialized.isInitialized(type)) {
 				continue;
 			}
 			Field[] fields;
@@ -175,7 +178,7 @@ final class StateCapture {
 		}
 	}
 
-	private static boolean inProject(Class<?> type, List<Path> projectRoots) {
+	private static boolean inProject(Class<?> type, List<Path> projectRoots, Map<String, Boolean> locations) {
 		CodeSource source;
 		try {
 			source = type.getProtectionDomain().getCodeSource();
@@ -190,19 +193,36 @@ final class StateCapture {
 		if (!"file".equals(location.getProtocol())) {
 			return false;
 		}
-		Path path;
-		try {
-			path = Paths.get(location.toURI()).toAbsolutePath().normalize();
-		}
-		catch (URISyntaxException | IllegalArgumentException e) {
-			return false;
-		}
-		for (Path root : projectRoots) {
-			if (path.startsWith(root)) {
-				return true;
+		// Keyed by text: URL's own hashCode may look the host up on the network.
+		return locations.computeIfAbsent(location.toString(), text -> {
+			Path path;
+			try {
+				path = real(Paths.get(location.toURI()));
 			}
+			catch (URISyntaxException | IllegalArgumentException e) {
+				return false;
+			}
+			for (Path root : projectRoots) {
+				if (path.startsWith(root)) {
+					return true;
+				}
+			}
+			return false;
+		});
+	}
+
+	/**
+	 * The real path, so that symbolic links (macOS's /var is /private/var) and Windows short names
+	 * (RUNNER~1) don't make the same directory look like two.
+	 */
+	static Path real(Path path) {
+		Path absolute = path.toAbsolutePath().normalize();
+		try {
+			return absolute.toRealPath();
 		}
-		return false;
+		catch (IOException | RuntimeException e) {
+			return absolute;
+		}
 	}
 
 	/**
@@ -252,8 +272,7 @@ final class StateCapture {
 		}
 		for (String part : value.split(File.pathSeparator)) {
 			if (!part.isEmpty()) {
-				Path path = Paths.get(part).toAbsolutePath().normalize();
-				roots.add(Files.isDirectory(path) ? path : path);
+				roots.add(real(Paths.get(part)));
 			}
 		}
 		return roots;

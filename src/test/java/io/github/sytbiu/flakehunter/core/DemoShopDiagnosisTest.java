@@ -31,6 +31,10 @@ class DemoShopDiagnosisTest {
 	}
 
 	private static Diagnosis diagnose(String test, boolean environment) throws Exception {
+		return diagnose(test, environment, classes);
+	}
+
+	private static Diagnosis diagnose(String test, boolean environment, Path classes) throws Exception {
 		try (Session session = Fixtures.open(work, classes, List.of())) {
 			TestId target = TargetResolver.resolve(test, session.tests());
 			Diagnoser.Options options = new Diagnoser.Options(3, 4, 42L, environment, true, true, 2, 400);
@@ -55,6 +59,21 @@ class DemoShopDiagnosisTest {
 		assertEquals(Set.of("SettingsResetTest#defaultsCanBeRestored"), names(d.cleaners()));
 		assertTrue(d.isolation().passes() == d.isolation().runs());
 		assertEquals(null, d.stoppedEarly());
+	}
+
+	/** macOS keeps temp files under /var, a link to /private/var; the JVM reports the real path. */
+	@Test
+	void findsStaticFieldsWhenTheClassesAreReachedThroughALink() throws Exception {
+		Path link = work.resolve("linked-classes");
+		try {
+			java.nio.file.Files.createSymbolicLink(link, classes);
+		}
+		catch (UnsupportedOperationException | java.io.IOException e) {
+			org.junit.jupiter.api.Assumptions.abort("cannot create symbolic links here: " + e);
+		}
+		Diagnosis d = diagnose("CheckoutTest#rejectsHugeOrders", false, link);
+		assertEquals(List.of(new StateDiff.Change("STATIC", "demo.shop.Settings.maxItemsPerOrder", "10", "100")),
+				d.stateDiff().changes());
 	}
 
 	@Test
